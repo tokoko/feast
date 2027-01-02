@@ -261,7 +261,7 @@ test-python-registration-ci: ## Run Python registration integration tests (CI)
 	pixi run -e registration-tests test-ci
 
 test-python-universal-duckdb-offline: ## Run Python DuckDB offline store integration tests
-	pixi run -e duckdb-tests test
+	pixi run -e duckdb-tests test-offline
 
 test-python-universal-spark: ## Run Python Spark integration tests
 	PYTHONPATH='.' \

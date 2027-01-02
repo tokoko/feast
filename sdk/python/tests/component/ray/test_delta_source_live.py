@@ -1,6 +1,6 @@
 """Delta Lake reads through a live local Ray node.
 
-Tests that need no Ray node are in unit/infra/offline_stores/test_ray_delta_source.py.
+Tests that need no Ray node are in component/ray/test_ray_delta_source.py.
 """
 
 from __future__ import annotations

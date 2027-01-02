@@ -342,6 +342,13 @@ Tests on GCP, AWS and Snowflake need existing accounts and may incur costs. Most
 * `pixi run -e <backend>-tests test` runs the tests for one backend, such as `redis`, `postgres`, `mysql`, `cassandra` or `trino`.
 * `pixi run -e aws-tests test-local` and `pixi run -e gcp-tests test-local` run the AWS and GCP tests that work without credentials, using emulators for DynamoDB, Bigtable and Datastore.
 
+#### Where tests go
+* `sdk/python/tests/unit` has tests of Feast itself, including its defaults such as SQLite and Dask.
+* `sdk/python/tests/component/<backend>` has the tests written for one backend, with or without mocks.
+* Tests that run the same way against many backends use the repo configurations in `sdk/python/tests/universal`.
+
+To add a backend, create its `component` folder. If its tests are quick and start no services, add the folder and the backend's extra to `other-tests` in `pyproject.toml`. Otherwise, give it its own pixi environment with a `test` task, and add it to the backend lists in `.github/workflows/pr_component_integration_tests.yml` and `.github/workflows/nightly-ci.yml`. CI does not run the folder until you do.
+
 ### Contrib integration tests
 #### (Contrib) Running tests for Spark offline store
 You can run `make test-python-universal-spark` to run all tests against the Spark offline store. (Note: you'll have to run `make install-python-dependencies-dev` first).

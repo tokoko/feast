@@ -81,8 +81,8 @@ TEST_SPEC_JSON = r"""
         "check",
         "sdk/python/feast/infra/offline_stores/bigquery.py",
         "sdk/python/feast/infra/offline_stores/bigquery_source.py",
-        "sdk/python/tests/localcloud/test_localcloud_gcp.py",
-        "sdk/python/tests/unit/test_bigquery_local_endpoint.py",
+        "sdk/python/tests/component/gcp/test_localcloud.py",
+        "sdk/python/tests/component/gcp/test_bigquery_local_endpoint.py",
         "scripts/localcloud-test.py"
       ]
     },
@@ -94,8 +94,8 @@ TEST_SPEC_JSON = r"""
         "--check",
         "sdk/python/feast/infra/offline_stores/bigquery.py",
         "sdk/python/feast/infra/offline_stores/bigquery_source.py",
-        "sdk/python/tests/localcloud/test_localcloud_gcp.py",
-        "sdk/python/tests/unit/test_bigquery_local_endpoint.py",
+        "sdk/python/tests/component/gcp/test_localcloud.py",
+        "sdk/python/tests/component/gcp/test_bigquery_local_endpoint.py",
         "scripts/localcloud-test.py"
       ]
     },
@@ -147,7 +147,7 @@ TEST_SPEC_JSON = r"""
       "pytest",
       "-q",
       "--tb=short",
-      "sdk/python/tests/localcloud/test_localcloud_gcp.py"
+      "sdk/python/tests/component/gcp/test_localcloud.py"
     ]
   },
   "full_suite": {
@@ -170,7 +170,6 @@ TEST_SPEC_JSON = r"""
       "--tb=short",
       "-n",
       "8",
-      "--ignore=sdk/python/tests/unit/infra/offline_stores/contrib/mongodb_offline_store",
       "sdk/python/tests/unit"
     ]
   }

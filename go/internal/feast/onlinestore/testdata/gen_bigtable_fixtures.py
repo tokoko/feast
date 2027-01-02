@@ -3,7 +3,7 @@
 Calls the in-tree Python BigtableOnlineStore: its table name and row key helpers, and its
 writer (_write_rows_to_bt) through a table stand-in that records the cells. Prints
 deterministic JSON on stdout; the Go tests in bigtableonlinestore_test.go read it from this
-directory, and sdk/python/tests/unit/infra/online_store/test_bigtable_go_fixtures.py fails
+directory, and sdk/python/tests/component/gcp/test_bigtable_go_fixtures.py fails
 when the committed file no longer matches what this SDK writes.
 
 Regenerate from the repository root:
@@ -37,10 +37,6 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
 import mmh3
-from google.protobuf.descriptor import FieldDescriptor
-from google.protobuf.message import Message
-from google.rpc.status_pb2 import Status
-
 from feast import utils
 from feast.feature_view import DUMMY_ENTITY_ID, DUMMY_ENTITY_NAME, DUMMY_ENTITY_VAL
 from feast.infra.online_stores.bigtable import BigtableOnlineStore
@@ -48,6 +44,9 @@ from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import RepoConfig
+from google.protobuf.descriptor import FieldDescriptor
+from google.protobuf.message import Message
+from google.rpc.status_pb2 import Status
 
 SERIALIZATION_VERSION = 3
 SHORT_PROJECT = "my_project"

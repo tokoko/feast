@@ -22,13 +22,16 @@ sdk/python/tests/
 │   ├── test_unit_feature_store.py  # Core FeatureStore behavior
 │   ├── test_feature_views.py    # Feature view validation
 │   └── test_on_demand_*.py      # On-demand transformation tests
+├── component/<backend>/         # Tests written for one backend, mocked or against a container
 └── integration/                 # Requires real infrastructure (run in CI)
     ├── feature_repos/           # Sample repos used as test fixtures
     └── test_universal_*.py      # Cross-store compatibility tests
 ```
 
-**Rule of thumb**: if a test needs mocks for an external service, it belongs in `unit/`.
-If it spins up real infra (Redis, DynamoDB, BigQuery), it belongs in `integration/`.
+**Rule of thumb**: if the test would be deleted along with a backend, it belongs in `component/<backend>/`,
+even if it only uses mocks. Tests of Feast itself and its defaults (SQLite, Dask) belong in `unit/`.
+Run a backend's tests with `pixi run -e <backend>-tests test-component`. The lighter backends share
+the `other-tests` environment (see `pyproject.toml`).
 
 ---
 

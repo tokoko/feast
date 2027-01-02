@@ -4,6 +4,7 @@ paths:
   - sdk/python/feast/infra/offline_stores/**
   - sdk/python/feast/infra/registry/**
   - sdk/python/tests/unit/infra/**
+  - sdk/python/tests/component/**
   - go/**
   - infra/feast-operator/**
 ---
@@ -22,7 +23,8 @@ For testing patterns and debugging, also read `skills/feast-testing/SKILL.md`.
 
 ## When making any component change
 
-- **Unit tests**: add or update tests in `sdk/python/tests/unit/infra/<subsystem>/`
+- **Tests for one backend**: add or update tests in `sdk/python/tests/component/<backend>/`, mocked or not
+- **Unit tests**: tests of Feast itself and its defaults (SQLite, Dask, local engine) go in `sdk/python/tests/unit/infra/<subsystem>/`
 - **Integration tests**: run `make test-python-integration`; add a universal test case in `sdk/python/tests/integration/` if the change affects retrieval or materialization behavior
 - **SQL registry binary columns**: in `infra/registry/sql.py`, a new column that stores a serialized proto or blob metadata must use `ProtoBytes`, not `LargeBinary` directly — `LargeBinary` maps to MySQL `BLOB` (64 KB cap) and silently truncates large protos
 - **Protos**: if you add a field to a proto message, recompile with `make protos` and update serialization helpers in `proto_registry_utils.py`

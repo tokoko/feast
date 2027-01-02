@@ -335,11 +335,14 @@ platforms = ["linux-64", "osx-arm64", "osx-64"]
 python = "~=3.11.0"
 
 [tool.pixi.feature.duckdb-tests.pypi-dependencies]
-feast = { path = ".", editable = true, extras = ["duckdb", "delta", "grpcio", "test"] }
+feast = { path = ".", editable = true, extras = ["duckdb", "delta", "aws", "grpcio", "test"] }
+moto = { version = "<5", extras = ["server"] }
 
 [tool.pixi.feature.duckdb-tests.tasks]
 install-delta-extension = "python -c \"import duckdb; duckdb.connect().install_extension('delta')\""
-test = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration" } }
+test-offline = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration" } }
+test-component = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -v sdk/python/tests/component/duckdb", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-offline", "test-component"] }
 
 [tool.pixi.feature.ray-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["ray", "delta", "grpcio", "test"] }
@@ -353,7 +356,7 @@ test-compute = { depends-on = ["test-compute-engine", "test-compute-units"] }
 test = { depends-on = ["test-offline", "test-compute"] }
 
 [tool.pixi.feature.aws-tests.pypi-dependencies]
-feast = { path = ".", editable = true, extras = ["aws", "grpcio", "test"] }
+feast = { path = ".", editable = true, extras = ["aws", "ibis", "grpcio", "test"] }
 moto = "<5"
 # Dask reads S3 files through s3fs, which the aws extra does not install.
 s3fs = "*"
@@ -418,6 +421,7 @@ test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.postgres-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["postgres", "redis", "grpcio", "test"] }
+sqlglot = ">=23.4"
 
 [tool.pixi.feature.postgres-tests.tasks]
 # Types only: these stores' test loaders cannot write the struct column in the shared retrieval data.
@@ -476,7 +480,7 @@ test-component = { cmd = "python -m pytest -v sdk/python/tests/component/trino",
 test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.spark-tests.pypi-dependencies]
-feast = { path = ".", editable = true, extras = ["spark", "redis", "delta", "aws", "grpcio", "test"] }
+feast = { path = ".", editable = true, extras = ["spark", "redis", "delta", "aws", "k8s", "grpcio", "test"] }
 
 [tool.pixi.feature.spark-tests.tasks]
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/spark", env = { PYTHONPATH = "." } }
@@ -494,14 +498,39 @@ feast = { path = ".", editable = true, extras = ["cassandra", "grpcio", "test"] 
 
 [tool.pixi.feature.cassandra-tests.tasks]
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.cassandra_online_store.cassandra_repo_configuration" } }
-test = { depends-on = ["test-online"] }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/cassandra", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.elasticsearch-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["elasticsearch", "grpcio", "test"] }
 
 [tool.pixi.feature.elasticsearch-tests.tasks]
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.elasticsearch_online_store.elasticsearch_repo_configuration" } }
-test = { depends-on = ["test-online"] }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/elasticsearch", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-online", "test-component"] }
+
+[tool.pixi.feature.aerospike-tests.pypi-dependencies]
+feast = { path = ".", editable = true, extras = ["aerospike", "grpcio", "test"] }
+
+[tool.pixi.feature.aerospike-tests.tasks]
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/aerospike", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-component"] }
+
+# PyFlink needs pyarrow<21, so it cannot share an environment with other backends.
+[tool.pixi.feature.flink-tests.pypi-dependencies]
+feast = { path = ".", editable = true, extras = ["flink", "k8s", "grpcio", "test"] }
+
+[tool.pixi.feature.flink-tests.tasks]
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/flink", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-component"] }
+
+# Backends whose tests are quick and start no services. They share one environment and one CI job.
+[tool.pixi.feature.other-tests.pypi-dependencies]
+feast = { path = ".", editable = true, extras = ["couchbase", "faiss", "hazelcast", "hbase", "k8s", "oracle", "pinecone", "grpcio", "test"] }
+
+[tool.pixi.feature.other-tests.tasks]
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/chronon sdk/python/tests/component/couchbase sdk/python/tests/component/faiss sdk/python/tests/component/hazelcast sdk/python/tests/component/hbase sdk/python/tests/component/k8s sdk/python/tests/component/oracle sdk/python/tests/component/pinecone", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.registration-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["aws", "gcp", "grpcio", "postgres", "mysql", "redis", "snowflake", "spark", "test"] }
@@ -512,15 +541,18 @@ test = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/pyth
 test-ci = { cmd = "python -m pytest --timeout=1200 -n auto --dist loadgroup --integration sdk/python/tests/integration/registration sdk/python/tests/integration/rest_api", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
 
 [tool.pixi.environments]
+aerospike-tests = ["py311", "aerospike-tests"]
 aws-tests = ["py311", "aws-tests"]
 cassandra-tests = ["py311", "cassandra-tests"]
 clickhouse-tests = ["py311", "clickhouse-tests"]
 duckdb-tests = ["py311", "duckdb-tests"]
 elasticsearch-tests = ["py311", "elasticsearch-tests"]
+flink-tests = ["py311", "flink-tests"]
 gcp-tests = ["py311", "gcp-tests"]
 milvus-tests = ["py311", "milvus-tests"]
 mongodb-tests = ["py311", "mongodb-tests"]
 mysql-tests = ["py311", "mysql-tests"]
+other-tests = ["py311", "other-tests"]
 postgres-tests = ["py311", "postgres-tests"]
 qdrant-tests = ["py311", "qdrant-tests"]
 ray-tests = ["py311", "ray-tests"]
