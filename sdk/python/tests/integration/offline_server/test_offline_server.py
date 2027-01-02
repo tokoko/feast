@@ -20,6 +20,7 @@ from feast.offline_server import OfflineServer, _init_auth_manager
 from feast.repo_config import RepoConfig
 from feast.torch_wrapper import get_torch
 from tests.utils.cli_repo_creator import CliRunner
+from tests.utils.offline_server_utils import serve_offline
 
 pytestmark = pytest.mark.integration
 
@@ -83,14 +84,14 @@ def default_store(temp_dir):
     return fs
 
 
-def remote_feature_store(offline_server):
+def remote_feature_store(server_store: FeatureStore, port: int, transport: str):
     offline_config = RemoteOfflineStoreConfig(
-        type="remote", host="0.0.0.0", port=offline_server.port
+        type="remote", transport=transport, host="localhost", port=port
     )
 
     registry_path = os.path.join(
-        str(offline_server.store.repo_path),
-        offline_server.store.config.registry.path,
+        str(server_store.repo_path),
+        server_store.config.registry.path,
     )
     store = FeatureStore(
         config=RepoConfig(
@@ -105,56 +106,44 @@ def remote_feature_store(offline_server):
     return store
 
 
-def test_remote_offline_store_apis():
+@pytest.mark.parametrize("transport", ["flight", "http"])
+def test_remote_offline_store_apis(transport):
     with tempfile.TemporaryDirectory() as temp_dir:
         store = default_store(str(temp_dir))
-        location = "grpc+tcp://localhost:0"
+        with serve_offline(store, transport) as port:
+            fs = remote_feature_store(store, port, transport)
 
-        _init_auth_manager(store=store)
-        server = OfflineServer(store=store, location=location)
-
-        assertpy.assert_that(server).is_not_none()
-        assertpy.assert_that(server.port).is_not_equal_to(0)
-
-        fs = remote_feature_store(server)
-
-        _test_get_historical_features_returns_data(fs)
-        _test_get_historical_features_to_tensor(fs)
-        _test_get_historical_features_returns_nan(fs)
-        _test_get_historical_features_to_tensor_with_nan(fs)
-        _test_offline_write_batch(str(temp_dir), fs)
-        _test_write_logged_features(str(temp_dir), fs)
-        _test_pull_latest_from_table_or_query(str(temp_dir), fs)
-        _test_pull_all_from_table_or_query(str(temp_dir), fs)
+            _test_get_historical_features_returns_data(fs)
+            _test_get_historical_features_to_tensor(fs)
+            _test_get_historical_features_returns_nan(fs)
+            _test_get_historical_features_to_tensor_with_nan(fs)
+            _test_offline_write_batch(str(temp_dir), fs)
+            _test_write_logged_features(str(temp_dir), fs)
+            _test_pull_latest_from_table_or_query(str(temp_dir), fs)
+            _test_pull_all_from_table_or_query(str(temp_dir), fs)
 
 
-def test_remote_offline_store_exception_handling():
+@pytest.mark.parametrize("transport", ["flight", "http"])
+def test_remote_offline_store_exception_handling(transport):
     with tempfile.TemporaryDirectory() as temp_dir:
         store = default_store(str(temp_dir))
-        location = "grpc+tcp://localhost:0"
-
-        _init_auth_manager(store=store)
-        server = OfflineServer(store=store, location=location)
-
-        assertpy.assert_that(server).is_not_none()
-        assertpy.assert_that(server.port).is_not_equal_to(0)
-
-        fs = remote_feature_store(server)
-        data_file = os.path.join(
-            temp_dir, fs.project, "feature_repo/data/driver_stats.parquet"
-        )
-        data_df = pd.read_parquet(data_file)
-
-        with pytest.raises(
-            FeatureViewNotFoundException,
-            match="Feature view test does not exist in project test_remote_offline",
-        ):
-            RemoteOfflineStore.offline_write_batch(
-                fs.config,
-                FeatureView(name="test", source=FileSource(path="test")),
-                pa.Table.from_pandas(data_df),
-                progress=None,
+        with serve_offline(store, transport) as port:
+            fs = remote_feature_store(store, port, transport)
+            data_file = os.path.join(
+                temp_dir, fs.project, "feature_repo/data/driver_stats.parquet"
             )
+            data_df = pd.read_parquet(data_file)
+
+            with pytest.raises(
+                FeatureViewNotFoundException,
+                match="Feature view test does not exist in project test_remote_offline",
+            ):
+                RemoteOfflineStore.offline_write_batch(
+                    fs.config,
+                    FeatureView(name="test", source=FileSource(path="test")),
+                    pa.Table.from_pandas(data_df),
+                    progress=None,
+                )
 
 
 def _test_get_historical_features_returns_data(fs: FeatureStore):
@@ -368,7 +357,7 @@ def test_get_feature_view_by_name_propagates_transient_errors():
             side_effect=transient_error,
         ):
             with pytest.raises(ConnectionError, match="registry temporarily"):
-                server.get_feature_view_by_name(
+                server.service.get_feature_view_by_name(
                     fv_name="driver_hourly_stats",
                     name_alias=None,
                     project=PROJECT_NAME,

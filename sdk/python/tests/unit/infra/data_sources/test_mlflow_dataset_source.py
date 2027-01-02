@@ -19,7 +19,7 @@ from feast import (
     RepoConfig,
 )
 from feast.infra.data_sources.mlflow import MlflowDatasetSource
-from feast.offline_server import OfflineServer
+from feast.offline_service import OfflineStoreService
 from feast.types import String
 from feast.value_type import ValueType
 
@@ -808,19 +808,12 @@ class TestOfflineWrite:
         assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
 
     def test_write_through_offline_server(self, tmp_path, sink):
-        server = OfflineServer(
-            store=self._store(tmp_path, "duckdb", sink),
-            location="grpc://127.0.0.1:0",
-        )
-        server.flights["key"] = pa.Table.from_pandas(self._rows("a2"))
+        service = OfflineStoreService(self._store(tmp_path, "duckdb", sink))
 
-        server.offline_write_batch(
-            {
-                "feature_view_names": ["eval_view"],
-                "name_aliases": [None],
-                "progress": None,
-            },
-            "key",
+        service.write(
+            "offline_write_batch",
+            {"feature_view_names": ["eval_view"], "name_aliases": [None]},
+            pa.Table.from_pandas(self._rows("a2")),
         )
 
         assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]

@@ -371,6 +371,13 @@ def _serve_rest_registry(
     show_default=False,
     help="path to TLS certificate public key. You need to pass --key as well to start server in TLS mode",
 )
+@click.option(
+    "--transport",
+    type=click.Choice(["flight", "http"]),
+    default="flight",
+    show_default=True,
+    help="Protocol to serve: Arrow Flight, or Arrow over HTTP (experimental)",
+)
 @click.pass_context
 def serve_offline_command(
     ctx: click.Context,
@@ -378,6 +385,7 @@ def serve_offline_command(
     port: int,
     tls_key_path: str,
     tls_cert_path: str,
+    transport: str,
 ):
     """Start a remote server locally on a given host, port."""
     if (tls_key_path and not tls_cert_path) or (not tls_key_path and tls_cert_path):
@@ -386,7 +394,7 @@ def serve_offline_command(
         )
     store = create_feature_store(ctx)
 
-    store.serve_offline(host, port, tls_key_path, tls_cert_path)
+    store.serve_offline(host, port, tls_key_path, tls_cert_path, transport)
 
 
 @click.command("serve_lineage")

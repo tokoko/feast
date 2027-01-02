@@ -40,7 +40,7 @@ from feast.mlflow_integration.model_resolver import (
     FeastMlflowModelResolver,
     _parse_model_uri,
 )
-from feast.offline_server import OfflineServer
+from feast.offline_service import OfflineStoreService
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.policy import RoleBasedPolicy
@@ -668,8 +668,8 @@ def test_offline_server_knows_aliases_of_unapplied_services(env, applied):
         # Another service uses the same alias, maybe without the requested feature.
         features = [env.cards[[applied]].with_name("sender")]
         env.store.apply([FeatureService(name="other", features=features)])
-    view = OfflineServer.get_feature_view_by_name(
-        SimpleNamespace(store=env.store), "cards", "sender", "demo", {}
+    view = OfflineStoreService(env.store).get_feature_view_by_name(
+        "cards", "sender", "demo", {}
     )
     entity_df = pd.DataFrame(
         {"card_id": [1], "event_timestamp": [datetime.now(tz=timezone.utc)]}

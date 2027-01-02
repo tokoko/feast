@@ -19,6 +19,20 @@ offline_store:
 ```
 {% endcode %}
 
+### Arrow over HTTP (experimental)
+
+The client can also connect to an offline server that was started with `feast serve_offline --transport http`. Set `transport` to the same value as on the server, the default is `flight`. The `scheme` and `cert` options enable TLS for both transports.
+
+{% code title="feature_store.yaml" %}
+```yaml
+offline_store:
+  type: remote
+  transport: http
+  host: localhost
+  port: 8815
+```
+{% endcode %}
+
 ## Client Example
 
 The complete example can be find under [remote-offline-store-example](../../../examples/remote-offline-store)

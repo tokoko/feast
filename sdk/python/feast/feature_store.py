@@ -5277,11 +5277,22 @@ class FeatureStore:
         port: int,
         tls_key_path: str = "",
         tls_cert_path: str = "",
+        transport: str = "flight",
     ) -> None:
-        """Start offline server locally on a given port."""
-        from feast import offline_server
+        """Start offline server locally on a given port. `transport` is either
+        "flight" (Arrow Flight) or "http" (Arrow over HTTP, experimental)."""
+        if transport == "http":
+            from feast import offline_http_server
 
-        offline_server.start_server(self, host, port, tls_key_path, tls_cert_path)
+            offline_http_server.start_server(
+                self, host, port, tls_key_path, tls_cert_path
+            )
+        elif transport == "flight":
+            from feast import offline_server
+
+            offline_server.start_server(self, host, port, tls_key_path, tls_cert_path)
+        else:
+            raise ValueError(f"Unknown offline server transport '{transport}'.")
 
     def serve_transformations(self, port: int) -> None:
         """Start the feature transformation server locally on a given port."""

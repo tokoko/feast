@@ -29,6 +29,7 @@ from feast.infra.offline_stores.offline_store import (
     RetrievalJob,
     RetrievalMetadata,
 )
+from feast.infra.offline_stores.remote_http import OfflineHttpClient
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import AuthConfig
@@ -82,6 +83,9 @@ class FeastFlightClient(fl.FlightClient):
         return super().list_actions(options)
 
 
+RemoteClient = Union[FeastFlightClient, OfflineHttpClient]
+
+
 def build_arrow_flight_client(
     scheme: str,
     host: str,
@@ -121,7 +125,12 @@ def build_arrow_flight_client(
 class RemoteOfflineStoreConfig(FeastConfigBaseModel):
     type: Literal["remote"] = "remote"
 
+    transport: Literal["flight", "http"] = "flight"
+    """ str: Protocol of the offline server, either Arrow Flight or (experimental) Arrow over HTTP.
+    It must match the `--transport` option of `feast serve_offline`. """
+
     scheme: Literal["http", "https"] = "http"
+    """ str: Use `https` to connect to the offline server in TLS(SSL) mode, for either transport. """
 
     host: StrictStr
     """ str: remote offline store server port, e.g. the host URL for offline store  of arrow flight server. """
@@ -134,13 +143,35 @@ class RemoteOfflineStoreConfig(FeastConfigBaseModel):
     If type is 'remote', then this configuration is needed to connect to remote offline server in TLS mode. """
 
     connection_retries: int = Field(default=3, ge=0)
-    """ int: Number of retries for transient Arrow Flight errors with exponential backoff (default 3). """
+    """ int: Number of retries for transient connection errors with exponential backoff (default 3). """
+
+
+def _build_client(config: RepoConfig) -> RemoteClient:
+    offline_config = config.offline_store
+    assert isinstance(offline_config, RemoteOfflineStoreConfig)
+    if offline_config.transport == "http":
+        return OfflineHttpClient(
+            scheme=offline_config.scheme,
+            host=offline_config.host,
+            port=offline_config.port,
+            auth_config=config.auth_config,
+            cert=offline_config.cert,
+            connection_retries=offline_config.connection_retries,
+        )
+    return build_arrow_flight_client(
+        scheme=offline_config.scheme,
+        host=offline_config.host,
+        port=offline_config.port,
+        auth_config=config.auth_config,
+        cert=offline_config.cert,
+        connection_retries=offline_config.connection_retries,
+    )
 
 
 class RemoteRetrievalJob(RetrievalJob):
     def __init__(
         self,
-        client: FeastFlightClient,
+        client: RemoteClient,
         api: str,
         api_parameters: Dict[str, Any],
         entity_df: Optional[Union[pd.DataFrame, str]] = None,
@@ -190,8 +221,21 @@ class RemoteRetrievalJob(RetrievalJob):
         timeout: Optional[int] = None,
     ):
         """
-        Arrow flight action is being used to perform the persist action remotely
+        Retrieves and persists the data on the offline server
         """
+        if isinstance(self.client, OfflineHttpClient):
+            self.client.write(
+                RemoteRetrievalJob.persist.__name__,
+                {
+                    "retrieve_func": self.api,
+                    "retrieve_parameters": self.api_parameters,
+                    "data_source_name": storage.to_data_source().name,
+                    "allow_overwrite": allow_overwrite,
+                    "timeout": timeout,
+                },
+                _to_table(self.entity_df, self.table),
+            )
+            return
 
         api_parameters = {
             "data_source_name": storage.to_data_source().name,
@@ -232,14 +276,7 @@ class RemoteOfflineStore(OfflineStore):
     ) -> RemoteRetrievalJob:
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        client = build_arrow_flight_client(
-            scheme=config.offline_store.scheme,
-            host=config.offline_store.host,
-            port=config.offline_store.port,
-            auth_config=config.auth_config,
-            cert=config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         feature_view_names = [fv.name for fv in feature_views]
         name_aliases = [fv.projection.name_alias for fv in feature_views]
@@ -288,15 +325,7 @@ class RemoteOfflineStore(OfflineStore):
     ) -> RetrievalJob:
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        # Initialize the client connection
-        client = build_arrow_flight_client(
-            scheme=config.offline_store.scheme,
-            host=config.offline_store.host,
-            port=config.offline_store.port,
-            auth_config=config.auth_config,
-            cert=config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         api_parameters = {
             "data_source_name": data_source.name,
@@ -327,15 +356,7 @@ class RemoteOfflineStore(OfflineStore):
     ) -> RetrievalJob:
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        # Initialize the client connection
-        client = build_arrow_flight_client(
-            config.offline_store.scheme,
-            config.offline_store.host,
-            config.offline_store.port,
-            config.auth_config,
-            cert=config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         api_parameters = {
             "data_source_name": data_source.name,
@@ -367,15 +388,7 @@ class RemoteOfflineStore(OfflineStore):
         if isinstance(data, Path):
             data = pyarrow.parquet.read_table(data, use_threads=False, pre_buffer=False)
 
-        # Initialize the client connection
-        client = build_arrow_flight_client(
-            config.offline_store.scheme,
-            config.offline_store.host,
-            config.offline_store.port,
-            config.auth_config,
-            config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         api_parameters = {
             "feature_service_name": source._feature_service.name,
@@ -398,22 +411,16 @@ class RemoteOfflineStore(OfflineStore):
     ):
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        # Initialize the client connection
-        client = build_arrow_flight_client(
-            config.offline_store.scheme,
-            config.offline_store.host,
-            config.offline_store.port,
-            config.auth_config,
-            config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         feature_view_names = [feature_view.name]
         name_aliases = [feature_view.projection.name_alias]
 
         api_parameters = {
             "feature_view_names": feature_view_names,
-            "progress": progress,
+            # A callback can not be sent to the server. Servers that predate the HTTP
+            # transport require the parameter.
+            "progress": None,
             "name_aliases": name_aliases,
         }
 
@@ -432,14 +439,7 @@ class RemoteOfflineStore(OfflineStore):
     ):
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        client = build_arrow_flight_client(
-            config.offline_store.scheme,
-            config.offline_store.host,
-            config.offline_store.port,
-            config.auth_config,
-            config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         api_parameters = {
             "data_source_proto": str(data_source),
@@ -458,14 +458,7 @@ class RemoteOfflineStore(OfflineStore):
     ) -> Iterable[Tuple[str, str]]:
         assert isinstance(config.offline_store, RemoteOfflineStoreConfig)
 
-        client = build_arrow_flight_client(
-            config.offline_store.scheme,
-            config.offline_store.host,
-            config.offline_store.port,
-            config.auth_config,
-            config.offline_store.cert,
-            connection_retries=config.offline_store.connection_retries,
-        )
+        client = _build_client(config)
 
         api_parameters = {
             "data_source_proto": str(data_source),
@@ -542,13 +535,23 @@ def _get_entity_df_event_timestamp_range(
     )
 
 
+def _to_table(
+    entity_df: Optional[Union[pd.DataFrame, str]], table: Optional[pa.Table]
+) -> Optional[pa.Table]:
+    if isinstance(entity_df, pd.DataFrame):
+        return pa.Table.from_pandas(entity_df)
+    return table
+
+
 def _send_retrieve_remote(
     api: str,
     api_parameters: Dict[str, Any],
     entity_df: Optional[Union[pd.DataFrame, str]],
     table: Optional[pa.Table],
-    client: FeastFlightClient,
-):
+    client: RemoteClient,
+) -> pa.Table:
+    if isinstance(client, OfflineHttpClient):
+        return client.read(api, api_parameters, _to_table(entity_df, table))
     return _call_exchange(api, api_parameters, client, entity_df, table)
 
 
@@ -600,10 +603,14 @@ def _call_get(
 def _call_put(
     api: str,
     api_parameters: Dict[str, Any],
-    client: FeastFlightClient,
+    client: RemoteClient,
     entity_df: Optional[Union[pd.DataFrame, str]],
-    table: pa.Table,
+    table: Optional[pa.Table],
 ):
+    if isinstance(client, OfflineHttpClient):
+        client.write(api, api_parameters, _to_table(entity_df, table))
+        return None
+
     # Generate unique command identifier
     command_id = str(uuid.uuid4())
     command = {
@@ -627,7 +634,7 @@ def _call_put(
 def _put_parameters(
     command_descriptor: fl.FlightDescriptor,
     entity_df: Optional[Union[pd.DataFrame, str]],
-    table: pa.Table,
+    table: Optional[pa.Table],
     client: FeastFlightClient,
 ):
     updatedTable: pa.Table

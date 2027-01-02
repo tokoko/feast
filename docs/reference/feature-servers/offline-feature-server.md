@@ -11,6 +11,16 @@ This server wraps calls to existing offline store implementations and exposes in
 
 There is a CLI command that starts the Offline feature server: `feast serve_offline`. By default, remote offline server uses port 8815, the port can be overridden with a `--port` flag.
 
+### Arrow over HTTP (experimental)
+
+`feast serve_offline --transport http` serves the same operations as HTTP endpoints instead of Arrow Flight, for example `POST /offline/get_historical_features`. The OpenAPI documentation is available at `/docs`, and `/health` can be used as a liveness check.
+
+* Results are returned as Arrow IPC streams (`application/vnd.apache.arrow.stream`).
+* Requests without a table have a JSON body.
+* Requests with a table, such as an entity dataframe, have an Arrow IPC stream as their body. The JSON encoded parameters are in the `feast.parameters` key of its schema metadata.
+
+The permissions are the same for both transports. The Feast Operator only deploys the Arrow Flight server.
+
 ## Deploying as a service on Kubernetes
 
 See [this](../../how-to-guides/running-feast-in-production.md#id-4.2.-deploy-feast-feature-servers-on-kubernetes) for an example on how to run Feast on Kubernetes using the Operator.

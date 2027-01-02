@@ -37,14 +37,14 @@ from feast.labeling import LabelView
 from feast.offline_server import (
     OfflineServer,
     _configure_grpc_fips,
-    _init_auth_manager,
     _is_fips_enabled,
-    _resolve_authorized_data_source,
 )
+from feast.offline_service import OfflineStoreService, resolve_authorized_data_source
 from feast.permissions.action import AuthzedAction
 from feast.repo_config import RepoConfig
 from feast.types import Float64, Int64, String
 from feast.value_type import ValueType
+from tests.utils.offline_server_utils import serve_offline
 
 
 def test_create_retrieval_metadata_with_sql_string():
@@ -90,7 +90,15 @@ def test_remote_offline_store_sql_entity_df_routing():
     assertpy.assert_that(job.api_parameters["entity_df_sql"]).is_equal_to(sql)
 
 
-def _make_get_historical_features_server(feature_views, enable_sql_entity_df=False):
+def _make_service(offline_store, store) -> OfflineStoreService:
+    with patch(
+        "feast.offline_service.get_offline_store_from_config",
+        return_value=offline_store,
+    ):
+        return OfflineStoreService(store)
+
+
+def _make_get_historical_features_service(feature_views, enable_sql_entity_df=False):
     mock_job = MagicMock()
     mock_offline_store = MagicMock()
     mock_offline_store.get_historical_features.return_value = mock_job
@@ -99,12 +107,9 @@ def _make_get_historical_features_server(feature_views, enable_sql_entity_df=Fal
     mock_store.config.project = "test"
     mock_store.config.offline_server.enable_sql_entity_df = enable_sql_entity_df
 
-    server = MagicMock(spec=OfflineServer)
-    server.offline_store = mock_offline_store
-    server.store = mock_store
-    server.flights = {}
-    server.list_feature_views_by_name.return_value = feature_views
-    return server, mock_offline_store, mock_job
+    service = _make_service(mock_offline_store, mock_store)
+    service.list_feature_views_by_name = MagicMock(return_value=feature_views)
+    return service, mock_offline_store, mock_job
 
 
 def _sql_command(feature_view_names, sql):
@@ -122,13 +127,13 @@ def _sql_command(feature_view_names, sql):
 
 def test_offline_server_get_historical_features_rejects_sql_when_disabled():
     """A SQL entity_df is rejected when enable_sql_entity_df is off (the default)."""
-    server, mock_offline_store, _ = _make_get_historical_features_server(
+    service, mock_offline_store, _ = _make_get_historical_features_service(
         [], enable_sql_entity_df=False
     )
     command = _sql_command([], "SELECT 1 AS entity_id")
 
     with pytest.raises(FeastPermissionError):
-        OfflineServer.get_historical_features(server, command, key=None)
+        service.get_historical_features(command)
 
     # The SQL must never reach the offline store.
     mock_offline_store.get_historical_features.assert_not_called()
@@ -136,18 +141,18 @@ def test_offline_server_get_historical_features_rejects_sql_when_disabled():
 
 def test_offline_server_get_historical_features_rejects_sql_for_non_admin():
     """When enabled, a SQL entity_df still requires the admin-level permission."""
-    server, mock_offline_store, _ = _make_get_historical_features_server(
+    service, mock_offline_store, _ = _make_get_historical_features_service(
         [], enable_sql_entity_df=True
     )
     command = _sql_command([], "SELECT 1 AS entity_id")
 
     # The admin (project UPDATE) permission check denies this caller.
     with patch(
-        "feast.offline_server.assert_permissions",
+        "feast.offline_service.assert_permissions",
         side_effect=FeastPermissionError("denied"),
     ):
         with pytest.raises(FeastPermissionError):
-            OfflineServer.get_historical_features(server, command, key=None)
+            service.get_historical_features(command)
 
     mock_offline_store.get_historical_features.assert_not_called()
 
@@ -162,15 +167,15 @@ def test_offline_server_get_historical_features_allows_sql_when_enabled_for_admi
     """
     sql = "SELECT 1 AS entity_id"
     feature_view = MagicMock()
-    server, mock_offline_store, mock_job = _make_get_historical_features_server(
+    service, mock_offline_store, mock_job = _make_get_historical_features_service(
         [feature_view], enable_sql_entity_df=True
     )
-    project_obj = server.store.registry.get_project.return_value
+    project_obj = service.store.registry.get_project.return_value
     command = _sql_command(["example_view"], sql)
 
     # Both the READ_OFFLINE loop and the admin (project UPDATE) check pass.
-    with patch("feast.offline_server.assert_permissions") as mock_assert:
-        result = OfflineServer.get_historical_features(server, command, key=None)
+    with patch("feast.offline_service.assert_permissions") as mock_assert:
+        result = service.get_historical_features(command)
 
     assertpy.assert_that(result).is_equal_to(mock_job)
     _, kwargs = mock_offline_store.get_historical_features.call_args
@@ -192,24 +197,28 @@ def test_offline_server_get_historical_features_allows_sql_when_enabled_for_admi
     assertpy.assert_that(update_calls[0].kwargs["resource"]).is_equal_to(project_obj)
 
 
-def test_get_historical_features_direct_rejects_sql_when_disabled():
-    """The direct (do_exchange) entry point gates SQL entity_df too.
-
-    get_historical_features and _get_historical_features_direct are separate entry
-    points that both run _assert_historical_features_authorized. This guards the
-    direct path independently so a future change to its request parsing or
-    authorization flow cannot silently reopen the SQL capability.
-    """
-    sql = "SELECT 1 AS entity_id"
-    server, mock_offline_store, _ = _make_get_historical_features_server(
+@pytest.mark.parametrize("api", ["get_historical_features", "persist"])
+def test_every_retrieval_api_rejects_sql_when_disabled(api):
+    """SQL can reach the offline store through a read and through persist."""
+    service, mock_offline_store, _ = _make_get_historical_features_service(
         [], enable_sql_entity_df=False
     )
-    command = _sql_command([], sql)
+    command = _sql_command([], "SELECT 1 AS entity_id")
 
     with pytest.raises(FeastPermissionError):
-        OfflineServer._get_historical_features_direct(server, command, sql)
+        if api == "persist":
+            service.write(
+                api,
+                {
+                    "retrieve_func": "get_historical_features",
+                    "retrieve_parameters": command,
+                    "data_source_name": "destination",
+                    "allow_overwrite": False,
+                },
+            )
+        else:
+            service.read(api, command)
 
-    # The SQL must never reach the offline store on the direct path either.
     mock_offline_store.get_historical_features.assert_not_called()
 
 
@@ -229,14 +238,13 @@ def test_resolve_authorized_data_source_prefers_registry():
     command = {"data_source_proto": "{}"}
 
     with (
-        patch.object(
-            OfflineServer,
-            "_extract_data_source_from_command",
+        patch(
+            "feast.offline_service.extract_data_source_from_command",
             return_value=client_proto,
         ),
-        patch("feast.offline_server.assert_permissions") as mock_assert,
+        patch("feast.offline_service.assert_permissions") as mock_assert,
     ):
-        resolved = _resolve_authorized_data_source(store, command)
+        resolved = resolve_authorized_data_source(store, command)
 
     store.get_data_source.assert_called_once_with("example_source")
     assertpy.assert_that(resolved).is_equal_to(registered)
@@ -258,14 +266,13 @@ def test_resolve_authorized_data_source_falls_back_when_unregistered():
     command = {"data_source_proto": "{}"}
 
     with (
-        patch.object(
-            OfflineServer,
-            "_extract_data_source_from_command",
+        patch(
+            "feast.offline_service.extract_data_source_from_command",
             return_value=client_proto,
         ),
-        patch("feast.offline_server.assert_permissions") as mock_assert,
+        patch("feast.offline_service.assert_permissions") as mock_assert,
     ):
-        resolved = _resolve_authorized_data_source(store, command)
+        resolved = resolve_authorized_data_source(store, command)
 
     assertpy.assert_that(resolved).is_equal_to(client_proto)
     assertpy.assert_that(mock_assert.call_args.args[0]).is_equal_to(client_proto)
@@ -393,8 +400,7 @@ def test_module_level_fips_sets_env_before_pyarrow_import() -> None:
 
 
 def test_do_exchange_get_historical_features():
-    """do_exchange delegates to _get_historical_features_direct for
-    get_historical_features and writes the result table back."""
+    """do_exchange runs get_historical_features and writes the result table back."""
     import pyarrow.flight as fl
 
     result_table = pa.table({"col": [1, 2, 3]})
@@ -407,23 +413,8 @@ def test_do_exchange_get_historical_features():
     mock_store.config.project = "test"
 
     server = MagicMock(spec=OfflineServer)
-    server.offline_store = mock_offline_store
-    server.store = mock_store
     server.flights = {}
-    server.list_feature_views_by_name.return_value = []
-    server._validate_do_get_parameters = (
-        OfflineServer._validate_do_get_parameters.__get__(server)
-    )
-    server._execute_read_api = OfflineServer._execute_read_api.__get__(server)
-    server._get_historical_features_direct = (
-        OfflineServer._get_historical_features_direct.__get__(server)
-    )
-    server._validate_get_historical_features_parameters = (
-        OfflineServer._validate_get_historical_features_parameters.__get__(server)
-    )
-    server.get_historical_features = OfflineServer.get_historical_features.__get__(
-        server
-    )
+    server.service = _make_service(mock_offline_store, mock_store)
 
     command = {
         "api": "get_historical_features",
@@ -462,11 +453,8 @@ def test_do_exchange_pull_all_from_table_or_query():
 
     server = MagicMock(spec=OfflineServer)
     server.flights = {}
-    server._validate_do_get_parameters = (
-        OfflineServer._validate_do_get_parameters.__get__(server)
-    )
-    server._execute_read_api = OfflineServer._execute_read_api.__get__(server)
-    server.pull_all_from_table_or_query.return_value = mock_job
+    server.service = _make_service(MagicMock(), MagicMock())
+    server.service.pull_all_from_table_or_query = MagicMock(return_value=mock_job)
 
     command = {
         "api": "pull_all_from_table_or_query",
@@ -489,7 +477,7 @@ def test_do_exchange_pull_all_from_table_or_query():
         server, MagicMock(), descriptor, mock_reader, mock_writer
     )
 
-    server.pull_all_from_table_or_query.assert_called_once()
+    server.service.pull_all_from_table_or_query.assert_called_once()
     mock_writer.begin.assert_called_once_with(result_table.schema)
     mock_writer.write_table.assert_not_called()
     written = [c.args[0] for c in mock_writer.write_batch.call_args_list]
@@ -611,8 +599,9 @@ def test_do_get_streams_through_bounded_reader():
     table = pa.table({"x": [1, 2, 3]})
     key = ("cmd", json.dumps({"api": "pull_all_from_table_or_query"}), ())
     server = MagicMock(spec=OfflineServer)
-    server.flights = {key: object()}
-    server._execute_read_api.return_value = table
+    server.flights = {key: pa.table({"key": ["mock_key"]})}
+    server.service = MagicMock()
+    server.service.read.return_value = table
     raw_do_get = OfflineServer.do_get.__wrapped__.__wrapped__
 
     with patch(
@@ -630,7 +619,8 @@ def test_do_exchange_writes_bounded_batches(monkeypatch):
     table = pa.table({"x": list(range(1_000))})
     monkeypatch.setattr(offline_server_module, "_MAX_BATCH_BYTES", 2_000)
     server = MagicMock(spec=OfflineServer)
-    server._execute_read_api.return_value = table
+    server.service = MagicMock()
+    server.service.read.return_value = table
     descriptor = fl.FlightDescriptor.for_command(
         json.dumps({"api": "pull_all_from_table_or_query"})
     )
@@ -734,6 +724,7 @@ def test_split_oversized_splits_one_byte_over_cap(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("transport", ["flight", "http"])
 @pytest.mark.parametrize(
     "name_alias",
     [
@@ -744,7 +735,7 @@ def test_split_oversized_splits_one_byte_over_cap(monkeypatch):
     ],
 )
 def test_remote_historical_features_use_the_projection_join_key_map(
-    tmp_path, name_alias: Optional[str]
+    tmp_path, name_alias: Optional[str], transport: str
 ) -> None:
     now = datetime.now(tz=timezone.utc).replace(microsecond=0)
     location_path = str(tmp_path / "location.parquet")
@@ -824,29 +815,25 @@ def test_remote_historical_features_use_the_projection_join_key_map(
         entity_df=entity_df, features=store.get_feature_service("trips")
     ).to_df()
 
-    _init_auth_manager(store=store)
-    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
-    try:
+    with serve_offline(store, transport) as port:
         remote_store = FeatureStore(
             config=repo_config(
                 RemoteOfflineStoreConfig(
-                    type="remote", host="localhost", port=server.port
+                    type="remote", transport=transport, host="localhost", port=port
                 )
             )
         )
         remote_df = remote_store.get_historical_features(
             entity_df=entity_df, features=remote_store.get_feature_service("trips")
         ).to_df()
-    finally:
-        server.shutdown()
 
     expected = [(1, 10.0), (2, 20.0)]
     assert sorted(zip(local_df["origin_id"], local_df["temperature"])) == expected
     assert sorted(zip(remote_df["origin_id"], remote_df["temperature"])) == expected
 
 
-@pytest.fixture
-def stores_with_every_view_type(tmp_path):
+@pytest.fixture(params=["flight", "http"])
+def stores_with_every_view_type(request, tmp_path):
     """The same repo, read directly and through an offline server."""
     event_timestamp = datetime.now(tz=timezone.utc).replace(microsecond=0)
 
@@ -903,17 +890,15 @@ def stores_with_every_view_type(tmp_path):
 
     store = FeatureStore(config=repo_config({"type": "file"}))
     store.apply([driver, clicks, labels, *services])
-    _init_auth_manager(store=store)
-    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
-    remote_store = FeatureStore(
-        config=repo_config(
-            RemoteOfflineStoreConfig(type="remote", host="localhost", port=server.port)
+    with serve_offline(store, request.param) as port:
+        remote_store = FeatureStore(
+            config=repo_config(
+                RemoteOfflineStoreConfig(
+                    type="remote", transport=request.param, host="localhost", port=port
+                )
+            )
         )
-    )
-    try:
         yield store, remote_store, event_timestamp
-    finally:
-        server.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -964,7 +949,7 @@ def test_remote_write_to_a_label_view(stores_with_every_view_type) -> None:
 
 
 @pytest.fixture
-def pull_persist_stores(tmp_path):
+def pull_persist_stores(tmp_path, transport):
     """A repo with a source and a persist destination, and a remote client for it."""
     now = datetime.now(tz=timezone.utc).replace(microsecond=0)
 
@@ -995,15 +980,13 @@ def pull_persist_stores(tmp_path):
     destination = file_source("destination.parquet", [9])
     store = FeatureStore(config=repo_config({"type": "file"}))
     store.apply([source, destination])
-    _init_auth_manager(store=store)
-    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
-    config = repo_config(
-        RemoteOfflineStoreConfig(type="remote", host="localhost", port=server.port)
-    )
-    try:
+    with serve_offline(store, transport) as port:
+        config = repo_config(
+            RemoteOfflineStoreConfig(
+                type="remote", transport=transport, host="localhost", port=port
+            )
+        )
         yield config, source, destination, now
-    finally:
-        server.shutdown()
 
 
 def _remote_pull(api: str, config: RepoConfig, source: FileSource, now: datetime):
@@ -1022,6 +1005,7 @@ def _remote_pull(api: str, config: RepoConfig, source: FileSource, now: datetime
 _PULL_APIS = ["pull_latest_from_table_or_query", "pull_all_from_table_or_query"]
 
 
+@pytest.mark.parametrize("transport", ["flight", "http"])
 @pytest.mark.parametrize("api", _PULL_APIS)
 def test_remote_persist_of_a_pull_writes_to_the_destination(
     pull_persist_stores, api
@@ -1039,6 +1023,7 @@ def test_remote_persist_of_a_pull_writes_to_the_destination(
     assert sorted(pd.read_parquet(destination.path)["driver_id"]) == [1, 2]
 
 
+@pytest.mark.parametrize("transport", ["flight"])
 @pytest.mark.parametrize("api", _PULL_APIS)
 def test_persist_rejects_a_pull_without_a_separate_destination(
     pull_persist_stores, api
